@@ -81,6 +81,15 @@
     "note": "Synopsis, credits, poster and key art."
   },
   {
+    "id": "press-the-trace",
+    "label": "The Trace interview",
+    "url": "https://www.thetrace.org/2026/11/in-guns-we-trust-documentary-josh-janssen-tommy-jackett/",
+    "group": "press",
+    "verified": true,
+    "sameAs": false,
+    "note": "Jennifer Mascia interviews Josh and Tommy. Published 11 Nov 2026. Page loads (checked 22 Nov 2026)."
+  },
+  {
     "id": "film-resources",
     "label": "Discussion guide and screenings",
     "url": "https://ingunswetrustfilm.com/resources",

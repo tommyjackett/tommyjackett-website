@@ -22,6 +22,33 @@ import shutil
 import sys
 
 ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
+
+
+def newest_input_date():
+    """Sitemap lastmod: the date the site's own inputs (data, src, this script) last changed, so it moves only when the site does."""
+    newest = 0.0
+    for top in ("data", "src", "scripts/build.py"):
+        path = os.path.join(ROOT, top)
+        if os.path.isfile(path):
+            newest = max(newest, os.path.getmtime(path))
+            continue
+        for dirpath, _dirs, files in os.walk(path):
+            for fn in files:
+                if fn != ".DS_Store":
+                    newest = max(newest, os.path.getmtime(os.path.join(dirpath, fn)))
+    return datetime.date.fromtimestamp(newest).isoformat()
+
+
+LASTMOD = newest_input_date()
+
+
+def upload_iso(s):
+    """VideoObject uploadDate must be full ISO 8601 with a timezone. Full values pass through (checked); a bare date becomes midnight Melbourne time with the right offset for that date."""
+    from zoneinfo import ZoneInfo
+    dt = datetime.datetime.fromisoformat(s)
+    if dt.tzinfo is None:
+        dt = dt.replace(tzinfo=ZoneInfo("Australia/Melbourne"))
+    return dt.isoformat(timespec="seconds")
 EMD = chr(0x2014)
 MONTHS = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"]
 
@@ -250,7 +277,7 @@ def movie_ld():
 
 
 def video_ld(v, page):
-    d = {"@type": "VideoObject", "name": v["title"], "description": v["desc"], "uploadDate": v["date"],
+    d = {"@type": "VideoObject", "name": v["title"], "description": v["desc"], "uploadDate": upload_iso(v["date"]),
          "embedUrl": f"https://www.youtube-nocookie.com/embed/{v['id']}", "contentUrl": f"https://www.youtube.com/watch?v={v['id']}",
          "publisher": {"@id": absu("/") + "#person"}, "inLanguage": "en"}
     d["thumbnailUrl"] = [img_abs(v["thumb"], 1280)] if v.get("thumb") else [f"https://i.ytimg.com/vi/{v['id']}/hqdefault.jpg"]
@@ -268,9 +295,9 @@ def ld_script(graph):
 PAGE_LIST = []
 
 
-def add(path, title, desc, content, og, og_alt="", ld=None, cls="", preload=None, film_credit=False, lastmod="2026-10-20", cur=None, noindex=False):
+def add(path, title, desc, content, og, og_alt="", ld=None, cls="", preload=None, film_credit=False, lastmod=None, cur=None, noindex=False):
     PAGE_LIST.append(dict(path=path, title=title, desc=desc, content=content, og=og, og_alt=og_alt, ld=ld or [], cls=cls,
-                          preload=preload or [], film_credit=film_credit, lastmod=lastmod, cur=cur if cur is not None else path, noindex=noindex))
+                          preload=preload or [], film_credit=film_credit, lastmod=lastmod or LASTMOD, cur=cur if cur is not None else path, noindex=noindex))
 
 
 SOCIAL_ICONS = {
@@ -355,6 +382,7 @@ def build_home():
 <p class="doco3-syn">{linked(h["docoSyn"])}</p>
 <p class="doco3-now">{esc(h["docoNow"])}</p>
 <p class="doco3-credits">Hosted by Tommy Jackett and <a href="https://joshjanssen.com">Josh Janssen</a>. Story by <a href="https://joshjanssen.com">Josh Janssen</a>, Naysan Naraqi and Tommy Jackett. Directed by <a href="https://joshjanssen.com/in-guns-we-trust/">Josh Janssen</a>.</p>
+<p class="doco3-press">In the press: <a href="{esc(LINK["press-the-trace"]["url"])}" target="_blank" rel="noopener">{esc(LINK["press-the-trace"]["label"])}</a></p>
 <div class="doco3-btns"><a class="btn" href="{esc(WATCH)}">Watch on YouTube</a><a class="btn btn--ghost" href="{esc(LINK["film-site"]["url"])}">About the doco</a></div>
 </div></section>'''
 
@@ -431,7 +459,7 @@ def build_home():
     for s in SERIES["series"]:
         for v in s.get("videos", []):
             if v.get("date"):
-                vids.append({"@type": "VideoObject", "name": v["title"], "description": s["line"], "uploadDate": v["date"],
+                vids.append({"@type": "VideoObject", "name": v["title"], "description": s["line"], "uploadDate": upload_iso(v["date"]),
                              "thumbnailUrl": ["https://i.ytimg.com/vi/" + v["id"] + "/hqdefault.jpg"],
                              "contentUrl": "https://www.youtube.com/watch?v=" + v["id"], "embedUrl": "https://www.youtube-nocookie.com/embed/" + v["id"],
                              "creator": {"@id": absu("/") + "#person"}})
@@ -456,7 +484,7 @@ def build_series():
             cls = "btn" if k == 0 else "btn btn--ghost"
             out.append(f'<a class="{cls}" href="https://www.youtube.com/watch?v={esc(v["id"])}">{esc(label)}</a>')
             if v.get("date"):
-                ld_videos.append({"@type": "VideoObject", "name": v["title"], "description": s["line"], "uploadDate": v["date"],
+                ld_videos.append({"@type": "VideoObject", "name": v["title"], "description": s["line"], "uploadDate": upload_iso(v["date"]),
                                   "contentUrl": "https://www.youtube.com/watch?v=" + v["id"], "embedUrl": "https://www.youtube-nocookie.com/embed/" + v["id"],
                                   "thumbnailUrl": ["https://i.ytimg.com/vi/" + v["id"] + "/hqdefault.jpg"], "publisher": {"@id": absu("/") + "#person"}})
         return '<div class="sr-btns">' + "".join(out) + '</div>'
@@ -763,6 +791,29 @@ def checks(out, pages_html):
                 errors.append(f"{pa}: image without alt")
         if re.search(r"\[\[|\{\{", html):
             errors.append(f"{pa}: unresolved placeholder")
+        for m in re.finditer(r'<script type="application/ld\+json">(.*?)</script>', html, re.S):
+            try:
+                ld_obj = json.loads(m.group(1))
+            except ValueError:
+                errors.append(f"{pa}: JSON-LD does not parse")
+                continue
+            def walk(o):
+                if isinstance(o, dict):
+                    for k, val in o.items():
+                        if k == "uploadDate":
+                            try:
+                                ok = datetime.datetime.fromisoformat(val).tzinfo is not None and "T" in val
+                            except (ValueError, TypeError):
+                                ok = False
+                            if not ok:
+                                errors.append(f"{pa}: uploadDate {val!r} is not full ISO 8601 with a timezone")
+                        walk(val)
+                elif isinstance(o, list):
+                    for x in o:
+                        walk(x)
+                elif isinstance(o, str) and re.search(r"&(#\d+|#x[0-9a-fA-F]+|amp|quot|apos|lt|gt);", o):
+                    errors.append(f"{pa}: HTML entity inside JSON-LD text: {o[:60]!r}")
+            walk(ld_obj)
         for m in re.finditer(r'href="(mailto:[^"]+)"', html):
             if "ingunswetrustfilm.com" not in m.group(1) or pa != SITE["film"]["sitePath"]:
                 errors.append(f"{pa}: mailto link {m.group(1)} (only the film's own addresses, on the film page)")
